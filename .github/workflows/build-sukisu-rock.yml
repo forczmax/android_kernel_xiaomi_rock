@@ -3,16 +3,16 @@ name: Build Rock Kernel (SukiSU + KPM + SUSFS)
 on:
   workflow_dispatch:
     inputs:
-      brand_name:
-        description: "Kernel brand/version used in the local version and artifact names (for example Underground-r1)"
-        type: string
-        required: true
-        default: "Underground-r1"
       sukisu_ref:
         description: "SukiSU branch, tag, or commit"
         type: string
         required: true
         default: "builtin"
+      use_custom_config:
+        description: "Apply scripts/ci/custom_module.config to the build"
+        type: boolean
+        required: true
+        default: false
 
 permissions:
   contents: read
@@ -23,11 +23,10 @@ concurrency:
 
 jobs:
   build:
-    name: Build Rock 6.12 (${{ inputs.brand_name }})
+    name: Build Rock 6.12
     runs-on: ubuntu-latest
     timeout-minutes: 360
     env:
-      BRAND_NAME: ${{ inputs.brand_name }}
       SUKISU_REF: ${{ inputs.sukisu_ref }}
     steps:
       - name: Check out kernel source
@@ -40,8 +39,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$BRAND_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$ ]] \
-            || { echo "::error::brand_name must be 1-32 letters, numbers, dots, underscores, or hyphens"; exit 1; }
           [[ "$SUKISU_REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$ ]] \
             || { echo "::error::sukisu_ref contains unsupported characters"; exit 1; }
 
@@ -158,10 +155,12 @@ jobs:
           df -h /
 
       - name: Build SukiSU kernel and package outputs
+        id: build
         shell: bash
         env:
           OUT: ${{ github.workspace }}/out
           WORK: ${{ runner.temp }}/sukisu-work
+          USE_CUSTOM_CONFIG: ${{ inputs.use_custom_config }}
         run: bash scripts/ci/build_sukisu_rock.sh
 
       - name: Remove temporary build swap
@@ -195,7 +194,7 @@ jobs:
       - name: Upload distribution archive
         uses: actions/upload-artifact@v4
         with:
-          name: rock-sukisu-dist-${{ inputs.brand_name }}
+          name: rock-sukisu-dist-${{ steps.build.outputs.brand_name }}
           path: out/rock-sukisu-dist.tar.gz
           if-no-files-found: error
           retention-days: 30
@@ -203,7 +202,7 @@ jobs:
       - name: Upload kernel Image
         uses: actions/upload-artifact@v4
         with:
-          name: Image-${{ inputs.brand_name }}
+          name: Image-${{ steps.build.outputs.brand_name }}
           path: out/Image
           if-no-files-found: error
           retention-days: 30
@@ -211,7 +210,7 @@ jobs:
       - name: Upload compressed kernel Image
         uses: actions/upload-artifact@v4
         with:
-          name: Image-gz-${{ inputs.brand_name }}
+          name: Image-gz-${{ steps.build.outputs.brand_name }}
           path: out/Image.gz
           if-no-files-found: error
           retention-days: 30
@@ -219,7 +218,7 @@ jobs:
       - name: Upload Rock device tree
         uses: actions/upload-artifact@v4
         with:
-          name: rock-dtb-${{ inputs.brand_name }}
+          name: rock-dtb-${{ steps.build.outputs.brand_name }}
           path: out/rock.dtb
           if-no-files-found: error
           retention-days: 30
@@ -227,7 +226,7 @@ jobs:
       - name: Upload MT6789 device tree
         uses: actions/upload-artifact@v4
         with:
-          name: mt6789-dtb-${{ inputs.brand_name }}
+          name: mt6789-dtb-${{ steps.build.outputs.brand_name }}
           path: out/mt6789.dtb
           if-no-files-found: error
           retention-days: 30
@@ -235,15 +234,15 @@ jobs:
       - name: Upload AnyKernel3 flashable ZIP
         uses: actions/upload-artifact@v4
         with:
-          name: AnyKernel3-${{ inputs.brand_name }}
-          path: out/AnyKernel3-${{ inputs.brand_name }}-rock.zip
+          name: AnyKernel3-${{ steps.build.outputs.brand_name }}
+          path: out/AnyKernel3-${{ steps.build.outputs.brand_name }}-rock.zip
           if-no-files-found: error
           retention-days: 30
 
       - name: Upload checksums and build metadata
         uses: actions/upload-artifact@v4
         with:
-          name: build-info-${{ inputs.brand_name }}
+          name: build-info-${{ steps.build.outputs.brand_name }}
           path: |
             out/sha256sums.txt
             out/build-info.txt
