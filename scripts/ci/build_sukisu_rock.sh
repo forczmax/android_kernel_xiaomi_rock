@@ -148,6 +148,11 @@ text += "".join(f"CONFIG_{symbol}={value}\n" for symbol, value in symbols.items(
 fragment.write_text(text, encoding="utf-8")
 PY
 
+# Identify object files that emit the fortify field-overflow linker warning.
+TRACE_FLAG='LDFLAGS_vmlinux += --trace-symbol=__write_overflow_field'
+grep -Fqx "$TRACE_FLAG" "$COMMON_DIR/Makefile" \
+  || printf '\n%s\n' "$TRACE_FLAG" >> "$COMMON_DIR/Makefile"
+
 cd "$KLEAF_WS"
 mkdir -p "$HOME/.cache/bazel-disk" "$HOME/.cache/bazel-repo"
 tools/bazel run \
