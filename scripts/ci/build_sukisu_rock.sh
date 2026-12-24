@@ -166,16 +166,29 @@ PY
 
 if [[ "$USE_CUSTOM_CONFIG" == "true" ]]; then
   CUSTOM_CONFIG="$COMMON_DIR/scripts/ci/custom_module.config"
+  APPLIED_CUSTOM_CONFIG="$WORK/applied_custom_module.config"
   echo "::group::Apply custom module config"
-  python3 - "$FRAGMENT" "$CUSTOM_CONFIG" <<'PY'
+  python3 - "$FRAGMENT" "$CUSTOM_CONFIG" "$COMMON_DIR" "$APPLIED_CUSTOM_CONFIG" <<'PY'
 import re
 import sys
 from pathlib import Path
 
 fragment = Path(sys.argv[1])
 custom_config = Path(sys.argv[2])
+source_root = Path(sys.argv[3])
+applied_config = Path(sys.argv[4])
 if not custom_config.is_file():
     raise SystemExit(f"Custom config file not found: {custom_config}")
+
+defined_symbols = set()
+for path in source_root.rglob("Kconfig"):
+    defined_symbols.update(
+        re.findall(
+            r"^\s*(?:menu)?config\s+([A-Z0-9_]+)",
+            path.read_text(encoding="utf-8", errors="replace"),
+            re.MULTILINE,
+        )
+    )
 
 lines = custom_config.read_text(encoding="utf-8").splitlines()
 symbols = {}
@@ -202,17 +215,55 @@ for line_number, line in enumerate(lines, start=1):
 if not symbols:
     raise SystemExit(f"Custom config contains no settings: {custom_config}")
 
+def read_values(path):
+    values = {}
+    if not path.is_file():
+        return values
+    for line in path.read_text(encoding="utf-8").splitlines():
+        setting = re.fullmatch(r"CONFIG_([A-Z0-9_]+)=(.*)", line)
+        if setting:
+            values[setting.group(1)] = setting.group(2)
+            continue
+        unset = re.fullmatch(r"# CONFIG_([A-Z0-9_]+) is not set", line)
+        if unset:
+            values[unset.group(1)] = "n"
+    return values
+
 text = fragment.read_text(encoding="utf-8")
-for symbol in symbols:
+current_values = read_values(source_root / "arch/arm64/configs/gki_defconfig")
+current_values.update(read_values(fragment))
+
+changes = {}
+for symbol, setting in symbols.items():
+    if symbol not in defined_symbols:
+        print(f"Skipping CONFIG_{symbol}: symbol is not defined in source")
+        continue
+    desired_value = "n" if setting.startswith("# ") else setting.split("=", 1)[1]
+    if current_values.get(symbol, "n") == desired_value:
+        print(f"Keeping CONFIG_{symbol}: already set to {desired_value}")
+        continue
+    changes[symbol] = setting
+
+for symbol in changes:
     text = re.sub(
         rf"^(?:# )?CONFIG_{re.escape(symbol)}(?:=.*| is not set)\n?",
         "",
         text,
         flags=re.MULTILINE,
     )
-text = text.rstrip() + "\n\n# Applied custom module config\n"
-text += "\n".join(symbols.values()) + "\n"
-fragment.write_text(text, encoding="utf-8")
+if changes:
+    text = text.rstrip() + "\n\n# Applied custom module config\n"
+    text += "\n".join(changes.values()) + "\n"
+    fragment.write_text(text, encoding="utf-8")
+applied_config.write_text("\n".join(
+    setting
+    for symbol, setting in symbols.items()
+    if symbol in defined_symbols
+) + (
+    "\n"
+    if any(symbol in defined_symbols for symbol in symbols)
+    else ""
+), encoding="utf-8")
 PY
   echo "::endgroup::"
 fi
@@ -236,12 +287,12 @@ for config in CONFIG_KSU=y CONFIG_KPM=y CONFIG_KSU_SUSFS=y; do
     || { echo "::error::Required setting missing from resolved .config: $config" >&2; exit 1; }
 done
 if [[ "$USE_CUSTOM_CONFIG" == "true" ]]; then
-  python3 - "$CUSTOM_CONFIG" "$DOTCONFIG" <<'PY'
+  python3 - "$APPLIED_CUSTOM_CONFIG" "$DOTCONFIG" <<'PY'
 import re
 import sys
 from pathlib import Path
 
-custom_config = Path(sys.argv[1])
+applied_config = Path(sys.argv[1])
 resolved_config = {}
 for line in Path(sys.argv[2]).read_text(encoding="utf-8").splitlines():
     setting = re.fullmatch(r"CONFIG_([A-Z0-9_]+)=(.*)", line)
@@ -253,7 +304,7 @@ for line in Path(sys.argv[2]).read_text(encoding="utf-8").splitlines():
         resolved_config[unset.group(1)] = "n"
 
 expected = []
-for line in custom_config.read_text(encoding="utf-8").splitlines():
+for line in applied_config.read_text(encoding="utf-8").splitlines():
     stripped = line.strip()
     if not stripped:
         continue
@@ -269,14 +320,14 @@ for line in custom_config.read_text(encoding="utf-8").splitlines():
         value = "n" if setting.group(2) == "n" else setting.group(2)
         expected.append((setting.group(1), value))
 
-missing = [
-    f"CONFIG_{symbol}={value}"
-    for symbol, value in expected
-    if resolved_config.get(symbol, "n") != value
+different = [
+    f"CONFIG_{symbol}: expected {expected_value}, got {resolved_config[symbol]}"
+    for symbol, expected_value in expected
+    if symbol in resolved_config and resolved_config[symbol] != expected_value
 ]
-if missing:
+if different:
     raise SystemExit(
-        "Custom settings missing from resolved .config: " + ", ".join(missing)
+        "Custom settings differ in resolved .config: " + ", ".join(different)
     )
 PY
 fi
