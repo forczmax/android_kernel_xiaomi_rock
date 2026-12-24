@@ -242,22 +242,38 @@ import sys
 from pathlib import Path
 
 custom_config = Path(sys.argv[1])
-resolved_config = Path(sys.argv[2]).read_text(encoding="utf-8").splitlines()
+resolved_config = {}
+for line in Path(sys.argv[2]).read_text(encoding="utf-8").splitlines():
+    setting = re.fullmatch(r"CONFIG_([A-Z0-9_]+)=(.*)", line)
+    if setting:
+        resolved_config[setting.group(1)] = setting.group(2)
+        continue
+    unset = re.fullmatch(r"# CONFIG_([A-Z0-9_]+) is not set", line)
+    if unset:
+        resolved_config[unset.group(1)] = "n"
+
 expected = []
 for line in custom_config.read_text(encoding="utf-8").splitlines():
     stripped = line.strip()
     if not stripped:
         continue
-    if re.fullmatch(r"# CONFIG_[A-Z0-9_]+ is not set", stripped):
-        expected.append(stripped)
+    unset = re.fullmatch(r"# CONFIG_([A-Z0-9_]+) is not set", stripped)
+    if unset:
+        expected.append((unset.group(1), "n"))
     elif stripped.startswith("#"):
         continue
-    elif re.fullmatch(r"CONFIG_[A-Z0-9_]+=.*", stripped):
-        expected.append(stripped)
     else:
-        raise SystemExit(f"Invalid custom config line: {line}")
+        setting = re.fullmatch(r"CONFIG_([A-Z0-9_]+)=(.*)", stripped)
+        if not setting:
+            raise SystemExit(f"Invalid custom config line: {line}")
+        value = "n" if setting.group(2) == "n" else setting.group(2)
+        expected.append((setting.group(1), value))
 
-missing = [setting for setting in expected if setting not in resolved_config]
+missing = [
+    f"CONFIG_{symbol}={value}"
+    for symbol, value in expected
+    if resolved_config.get(symbol, "n") != value
+]
 if missing:
     raise SystemExit(
         "Custom settings missing from resolved .config: " + ", ".join(missing)
