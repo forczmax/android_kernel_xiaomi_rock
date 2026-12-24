@@ -7,6 +7,7 @@ OUT="${OUT:-$PWD/out}"
 WORK="${WORK:-$PWD/work}"
 BRAND_NAME="${BRAND_NAME:?BRAND_NAME is required}"
 SUKISU_REF="${SUKISU_REF:?SUKISU_REF is required}"
+USE_FORCE_LOAD="${USE_FORCE_LOAD:-false}"
 SUKISU_REPO="https://git.nya.shirkneko.top:20003/shirkneko/SukiSU.git"
 SUSFS_REPO="https://gitlab.com/simonpunk/susfs4ksu.git"
 SUSFS_REF="gki-android16-6.12"
@@ -19,6 +20,8 @@ ANYKERNEL_REF="rock"
   || { echo "::error::Invalid BRAND_NAME" >&2; exit 1; }
 [[ "$SUKISU_REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$ ]] \
   || { echo "::error::Invalid SUKISU_REF" >&2; exit 1; }
+[[ "$USE_FORCE_LOAD" == "true" || "$USE_FORCE_LOAD" == "false" ]] \
+  || { echo "::error::USE_FORCE_LOAD must be true or false" >&2; exit 1; }
 [[ -d "$COMMON_DIR" && -x "$KLEAF_WS/tools/bazel" ]] \
   || { echo "::error::Kleaf workspace is incomplete: $KLEAF_WS" >&2; exit 1; }
 
@@ -93,7 +96,8 @@ echo "::group::Configure SukiSU, KPM, and SUSFS"
 FRAGMENT="$COMMON_DIR/arch/arm64/configs/rock_612.fragment"
 [[ -f "$FRAGMENT" ]] \
   || { echo "::error::rock_612.fragment not found" >&2; exit 1; }
-python3 - "$FRAGMENT" "$BRAND_NAME" "$KSU_DIR/Kconfig" "$COMMON_DIR/fs" <<'PY'
+python3 - "$FRAGMENT" "$BRAND_NAME" "$KSU_DIR/Kconfig" \
+  "$COMMON_DIR/fs" "$USE_FORCE_LOAD" <<'PY'
 import re
 import sys
 from pathlib import Path
@@ -102,6 +106,7 @@ fragment = Path(sys.argv[1])
 brand = sys.argv[2]
 ksu_kconfig = Path(sys.argv[3])
 fs_dir = Path(sys.argv[4])
+force_load = sys.argv[5] == "true"
 text = fragment.read_text(encoding="utf-8")
 text = re.sub(r"^(?:# )?CONFIG_LOCALVERSION(?:=.*| is not set)$", "", text, flags=re.MULTILINE)
 symbols = {
@@ -120,6 +125,8 @@ required = ("KSU", "KPM", "KSU_SUSFS")
 missing = [symbol for symbol in required if symbol not in defined]
 if missing:
     raise SystemExit(f"Required SukiSU/SUSFS Kconfig symbols are missing: {', '.join(missing)}")
+if force_load:
+    symbols["MODULE_FORCE_LOAD"] = "y"
 for symbol in (
     "KSU_SUSFS_SUS_PATH",
     "KSU_SUSFS_SUS_MOUNT",
@@ -148,6 +155,12 @@ text += "".join(f"CONFIG_{symbol}={value}\n" for symbol, value in symbols.items(
 fragment.write_text(text, encoding="utf-8")
 PY
 
+if [[ "$USE_FORCE_LOAD" == "true" ]]; then
+  echo "::group::Enable guarded vendor-module force-load"
+  python3 "$COMMON_DIR/scripts/ci/apply_force_load.py" "$COMMON_DIR"
+  echo "::endgroup::"
+fi
+
 cd "$KLEAF_WS"
 mkdir -p "$HOME/.cache/bazel-disk" "$HOME/.cache/bazel-repo"
 tools/bazel run \
@@ -166,6 +179,10 @@ for config in CONFIG_KSU=y CONFIG_KPM=y CONFIG_KSU_SUSFS=y; do
   grep -qx "$config" "$DOTCONFIG" \
     || { echo "::error::Required setting missing from resolved .config: $config" >&2; exit 1; }
 done
+if [[ "$USE_FORCE_LOAD" == "true" ]]; then
+  grep -qx 'CONFIG_MODULE_FORCE_LOAD=y' "$DOTCONFIG" \
+    || { echo "::error::Force-load requested but CONFIG_MODULE_FORCE_LOAD is not enabled" >&2; exit 1; }
+fi
 cp "$DOTCONFIG" "$OUT/rock_resolved.config"
 echo "::endgroup::"
 
@@ -271,6 +288,7 @@ echo "::endgroup::"
   printf 'SUSFS commit: %s\n' "$SUSFS_COMMIT"
   printf 'AnyKernel3 ref: %s\n' "$ANYKERNEL_REF"
   printf 'AnyKernel3 commit: %s\n' "$ANYKERNEL_COMMIT"
+  printf 'Vendor module force-load: %s\n' "$USE_FORCE_LOAD"
   printf 'Kernel image was KPM-patched before packaging: yes\n'
 } > "$OUT/build-info.txt"
 
