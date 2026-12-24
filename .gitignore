@@ -113,6 +113,11 @@ modules.order
 !.kunitconfig
 !.mailmap
 !.rustfmt.toml
+!.github/
+
+# Local CI build outputs
+/out/
+/work/
 
 #
 # Generated include files
