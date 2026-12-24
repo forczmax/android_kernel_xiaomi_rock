@@ -13,11 +13,6 @@ on:
         type: string
         required: true
         default: "builtin"
-      use_force_load:
-        description: "Force-load modules with release-only vermagic or symbol CRC mismatches (ABI risk)"
-        type: boolean
-        required: true
-        default: false
 
 permissions:
   contents: read
@@ -167,7 +162,6 @@ jobs:
         env:
           OUT: ${{ github.workspace }}/out
           WORK: ${{ runner.temp }}/sukisu-work
-          USE_FORCE_LOAD: ${{ inputs.use_force_load }}
         run: bash scripts/ci/build_sukisu_rock.sh
 
       - name: Remove temporary build swap
