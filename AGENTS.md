@@ -15,6 +15,7 @@
 - `BUILD.bazel` defines the `//common:rock_dist` Kleaf target.
 - `arch/arm64/configs/rock_612.fragment` contains the device configuration merged into the GKI defconfig. Check `build.config.rock` for its defconfig and merge setup.
 - `scripts/ci/custom_module.config` contains optional module configuration entries applied only when the workflow's `use_custom_config` input is enabled.
+- `scripts/ci/anykernel.sh` is the device-specific AnyKernel3 installer template used for Rock packages.
 - `Makefile` defines the kernel version components.
 - `scripts/ci/` contains repository-specific CI helpers.
 

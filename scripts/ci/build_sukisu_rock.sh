@@ -377,23 +377,29 @@ ANYKERNEL_DIR="$WORK/AnyKernel3"
 rm -rf "$ANYKERNEL_DIR"
 git clone --depth=1 --branch "$ANYKERNEL_REF" "$ANYKERNEL_REPO" "$ANYKERNEL_DIR"
 ANYKERNEL_COMMIT="$(git -C "$ANYKERNEL_DIR" rev-parse HEAD)"
-python3 - "$ANYKERNEL_DIR/anykernel.sh" "$BRAND_NAME" <<'PY'
+python3 - "$OUT/Image.gz" "$COMMON_DIR/scripts/ci/anykernel.sh" \
+  "$ANYKERNEL_DIR/anykernel.sh" <<'PY'
+import gzip
 import re
 import sys
 from pathlib import Path
 
-path = Path(sys.argv[1])
-brand = sys.argv[2]
-text = path.read_text(encoding="utf-8")
-text, count = re.subn(
-    r"(?m)^kernel\.string=.*$",
-    f"kernel.string={brand} SukiSU + KPM + SUSFS (rock)",
-    text,
-    count=1,
-)
-if count != 1:
-    raise SystemExit("AnyKernel3 template has no kernel.string property")
-path.write_text(text, encoding="utf-8")
+image_path, template_path, output_path = map(Path, sys.argv[1:])
+with gzip.open(image_path, "rb") as image:
+    image_data = image.read()
+match = re.search(rb"Linux version ([^\s\x00]+)", image_data)
+if not match:
+    raise SystemExit("Could not detect kernel release from packaged Image.gz")
+
+kernel_version = match.group(1).decode("ascii")
+template = template_path.read_text(encoding="utf-8")
+if template.count("__KERNEL_STRING__") != 1 or template.count("__KERNEL_VERSION__") != 1:
+    raise SystemExit("AnyKernel template placeholders are missing or duplicated")
+output = template.replace(
+    "__KERNEL_STRING__", f"Rock {kernel_version} SukiSU + KPM + SUSFS"
+).replace("__KERNEL_VERSION__", kernel_version)
+output_path.write_text(output, encoding="utf-8")
+print(f"Packaging device-specific AnyKernel3 installer for {kernel_version}")
 PY
 rm -rf "$ANYKERNEL_DIR/.git" "$ANYKERNEL_DIR/.github" \
   "$ANYKERNEL_DIR/README.md" \
@@ -404,6 +410,7 @@ rm -f "$ANYKERNEL_ZIP"
 (cd "$ANYKERNEL_DIR" && zip -qr9 "$ANYKERNEL_ZIP" . -x '*.zip')
 python3 - "$ANYKERNEL_ZIP" "$OUT/Image.gz" <<'PY'
 import hashlib
+import re
 import sys
 import zipfile
 
@@ -414,6 +421,17 @@ with zipfile.ZipFile(archive_path) as archive, open(image_path, "rb") as image:
     missing = required - set(archive.namelist())
     if corrupt or missing:
         raise SystemExit(f"Invalid AnyKernel3 ZIP: corrupt={corrupt}, missing={sorted(missing)}")
+    installer = archive.read("anykernel.sh").decode("utf-8")
+    if (
+        "__KERNEL_" in installer
+        or not re.search(r"(?m)^BLOCK=boot;$", installer)
+        or not re.search(r"(?m)^IS_SLOT_DEVICE=auto;$", installer)
+        or "device.name1=rock" not in installer
+        or "omap/omap_hsmmc" in installer
+        or not re.search(r"(?m)^split_boot;$", installer)
+        or not re.search(r"(?m)^flash_boot;$", installer)
+    ):
+        raise SystemExit("AnyKernel installer does not match the Rock boot-image layout")
     packaged = archive.read("Image.gz")
     if hashlib.sha256(packaged).digest() != hashlib.sha256(image.read()).digest():
         raise SystemExit("AnyKernel3 ZIP does not contain the final built Image.gz")
